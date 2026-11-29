@@ -2,44 +2,82 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // 預設拒絕未放行的操作
+    // 預設拒絕所有未放行的操作
     match /{document=**} {
       allow read, write: if false;
     }
 
-    // 判斷是否為已通過 Firebase Auth 認證之使用者
+    // 必須通過 Firebase Auth 認證且 Email 已驗證
     function isSignedIn() {
-      return request.auth != null;
+      return request.auth != null
+        && request.auth.token.email != null
+        && request.auth.token.email_verified == true;
     }
 
-    // 判斷是否為管理員帳號（以電子郵件識別）
+    function userEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    // 保底管理員名單（避免誤刪或尚未同步時鎖死管理員）
+    function isBootstrapAdmin() {
+      return isSignedIn() && userEmail() in [
+        'b5200345@gmail.com',
+        'kankp726@gmail.com'
+      ];
+    }
+
+    // 檢查使用者是否名列系統授權白名單（由管理員於系統權限管理自動同步）
+    function hasAuthEntry() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/authorizedUsers/$(userEmail()));
+    }
+
+    // 管理員判斷：保底管理員，或於 authorizedUsers 中角色為 creator / admin
     function isAdmin() {
-      return isSignedIn() && (
-        request.auth.token.email == 'b5200345@gmail.com' ||
-        request.auth.token.email == 'admin@idiving.tw'
+      return isBootstrapAdmin() || (
+        hasAuthEntry() &&
+        get(/databases/$(database)/documents/authorizedUsers/$(userEmail())).data.roleId in ['creator', 'admin']
       );
     }
 
-    // 1. 使用者集合：所有登入者可讀寫與初始化
+    // 授權人員判斷：管理員或授權白名單成員
+    function isAuthorized() {
+      return isAdmin() || hasAuthEntry();
+    }
+
+    // 0. 授權白名單索引（文件 ID 為小寫 Email）
+    // - 任何已登入者僅可查詢「本人」那一筆（get）以校驗權限，避免外洩全公司名單
+    // - 授權人員可讀取名單，僅管理員可新增、修改與刪除
+    match /authorizedUsers/{emailId} {
+      allow get: if isSignedIn() && emailId == userEmail();
+      allow read: if isAuthorized();
+      allow write: if isAdmin();
+    }
+
+    // 1. 使用者名單：僅授權人員可讀取，僅管理員可新增、修改與刪除
     match /users/{userId} {
-      allow read, write: if isSignedIn();
+      allow read: if isAuthorized();
+      allow write: if isAdmin();
     }
 
-    // 2. 帳務與交易紀錄：已認證使用者可存取
+    // 2. 帳務與交易紀錄：僅授權人員可讀寫，僅管理員可刪除
     match /transactions/{txId} {
-      allow read, create, update: if isSignedIn();
+      allow read, create, update: if isAuthorized();
       allow delete: if isAdmin();
     }
 
-    // 3. 銀行流水紀錄：已認證使用者可存取
+    // 3. 銀行流水紀錄：僅授權人員可讀寫，僅管理員可刪除
     match /bankRecords/{recordId} {
-      allow read, create, update: if isSignedIn();
+      allow read, create, update: if isAuthorized();
       allow delete: if isAdmin();
     }
 
-    // 4. 薪資資料：已認證使用者可存取（前端依角色等級隱藏）
+    // 4. 薪資資料：管理員可讀寫全部；一般授權員工僅能讀取自己的薪資紀錄
     match /payrolls/{payrollId} {
-      allow read, write: if isSignedIn();
+      allow read, write: if isAdmin();
+      allow read: if isAuthorized()
+        && resource.data.userEmail is string
+        && resource.data.userEmail == userEmail();
     }
   }
 }

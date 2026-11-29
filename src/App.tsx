@@ -2,8 +2,9 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { Store, AlertCircle, FileText } from 'lucide-react';
 import { generateId, formatCurrency } from './utils/helpers';
 import { TABS, ROLES } from './utils/constants';
-import { collection, doc, setDoc, deleteDoc, updateDoc, writeBatch, onSnapshot, getDocs } from 'firebase/firestore';
-import { db, auth, isFirebaseConfigured } from './utils/firebase';
+import { collection, doc, setDoc, deleteDoc, updateDoc, writeBatch, onSnapshot, query, where } from 'firebase/firestore';
+import { db, isFirebaseConfigured } from './utils/firebase';
+import { useAuth } from './hooks/useAuth';
 
 import { Sidebar } from './components/Sidebar';
 import { StatCard, AlertModal } from './components/Shared';
@@ -17,134 +18,85 @@ import { AdminPage } from './components/AdminPage';
 import { Login } from './components/Login';
 
 const App = () => {
-    const [isAuthenticated, setIsAuthenticated] = useState(false);
+    const {
+        isAuthenticated,
+        isAuthLoading,
+        isRechecking,
+        currentUser,
+        setCurrentUser,
+        userIsAdmin,
+        initialUsers,
+        authError,
+        clearAuthError,
+        recheckAuth,
+        switchAccount,
+        logout,
+    } = useAuth();
+
     const [activeTab, setActiveTab] = useState(TABS.DASHBOARD);
     const [expensesSubTab, setExpensesSubTab] = useState('list');
     const [expensesType, setExpensesType] = useState('reimbursement');
     const [expensesPrefill, setExpensesPrefill] = useState<any>(null);
-    const [currentUser, setCurrentUser] = useState<any>(null); 
     
     const [transactions, setTransactions] = useState<any[]>([]);
     const [bankRecords, setBankRecords] = useState<any[]>([]);
     const [users, setUsers] = useState<any[]>([]);
     const [payrolls, setPayrolls] = useState<any[]>([]);
-    const [isDataLoaded, setIsDataLoaded] = useState(false);
     const [alertModal, setAlertModal] = useState<{ isOpen: boolean; message: string } | null>(null);
 
     useEffect(() => {
-        if (!isFirebaseConfigured || !auth || !db) {
-            setIsDataLoaded(true);
+        if (initialUsers.length > 0) {
+            setUsers(initialUsers);
+        }
+    }, [initialUsers]);
+
+    useEffect(() => {
+        if (!isFirebaseConfigured || !db || !isAuthenticated || !currentUser?.email) {
+            setTransactions([]);
+            setBankRecords([]);
+            setUsers([]);
+            setPayrolls([]);
             return;
         }
 
-        // 監聽 Firebase Auth 登入狀態
-        let unsubTx: () => void = () => {};
-        let unsubBank: () => void = () => {};
-        let unsubUsers: () => void = () => {};
-        let unsubPayroll: () => void = () => {};
+        const email = String(currentUser.email).trim().toLowerCase();
 
-        const unsubAuth = auth.onAuthStateChanged(async (firebaseUser) => {
-            if (firebaseUser && firebaseUser.email) {
-                const email = firebaseUser.email.toLowerCase();
-                const fallbackUsers = [
-                    { id: 'u0', name: '系統製作者', email: 'b5200345@gmail.com', role: ROLES.CREATOR },
-                    { id: 'u1', name: '管理員', email: 'admin@idiving.tw', role: ROLES.ADMIN },
-                    { id: 'u2', name: '店長', email: 'manager@idiving.tw', role: ROLES.STORE_MANAGER },
-                    { id: 'u3', name: '阿甘', email: 'agan@idiving.tw', role: ROLES.STAFF },
-                    { id: 'u4', name: '小幫手', email: 'helper@idiving.tw', role: ROLES.HELPER },
-                ];
-                
-                const allUsers = users.length > 0 ? users : fallbackUsers;
-                const user = allUsers.find(u => u.email.toLowerCase() === email) || {
-                    id: firebaseUser.uid,
-                    name: firebaseUser.displayName || email.split('@')[0],
-                    email: email,
-                    role: ROLES.ADMIN,
-                    roleLabel: '管理員'
-                };
+        const unsubTx = onSnapshot(
+            collection(db, 'transactions'), 
+            (snap) => setTransactions(snap.docs.map(d => d.data() as any)),
+            (err) => console.warn('transactions listener:', err.message)
+        );
+        const unsubBank = onSnapshot(
+            collection(db, 'bankRecords'), 
+            (snap) => setBankRecords(snap.docs.map(d => d.data() as any)),
+            (err) => console.warn('bankRecords listener:', err.message)
+        );
+        const unsubUsers = onSnapshot(
+            collection(db, 'users'), 
+            (snap) => setUsers(snap.docs.map(d => d.data() as any)),
+            (err) => console.warn('users listener:', err.message)
+        );
 
-                setCurrentUser({ ...user, roleLabel: user.role.label || '管理員' });
-                setIsAuthenticated(true);
-
-                // 認證通過後掛載監聽器
-                try {
-                    const usersSnap = await getDocs(collection(db, 'users'));
-                    if (usersSnap.empty) {
-                        const batch = writeBatch(db);
-                        fallbackUsers.forEach(u => batch.set(doc(db, 'users', u.id), u));
-                        await batch.commit();
-                    }
-                } catch (err: any) {
-                    console.warn('init users notice:', err.message);
-                }
-
-                unsubTx = onSnapshot(
-                    collection(db, 'transactions'), 
-                    (snap) => setTransactions(snap.docs.map(d => d.data() as any)),
-                    (err) => console.warn('transactions listener:', err.message)
-                );
-                unsubBank = onSnapshot(
-                    collection(db, 'bankRecords'), 
-                    (snap) => setBankRecords(snap.docs.map(d => d.data() as any)),
-                    (err) => console.warn('bankRecords listener:', err.message)
-                );
-                unsubUsers = onSnapshot(
-                    collection(db, 'users'), 
-                    (snap) => setUsers(snap.docs.map(d => d.data() as any)),
-                    (err) => console.warn('users listener:', err.message)
-                );
-                unsubPayroll = onSnapshot(
-                    collection(db, 'payrolls'), 
-                    (snap) => setPayrolls(snap.docs.map(d => d.data() as any)),
-                    (err) => console.warn('payrolls listener:', err.message)
-                );
-
-                setIsDataLoaded(true);
-            } else {
-                setIsAuthenticated(false);
-                setCurrentUser(null);
-                setIsDataLoaded(true);
-                unsubTx();
-                unsubBank();
-                unsubUsers();
-                unsubPayroll();
-            }
-        });
+        // 薪資資料依權限分流：管理員讀取全部；一般員工僅查詢本人薪資
+        const payrollSource = userIsAdmin
+            ? collection(db, 'payrolls')
+            : query(collection(db, 'payrolls'), where('userEmail', '==', email));
+        const unsubPayroll = onSnapshot(
+            payrollSource, 
+            (snap) => setPayrolls(snap.docs.map(d => d.data() as any)),
+            (err) => console.warn('payrolls listener:', err.message)
+        );
 
         return () => {
-            unsubAuth();
             unsubTx();
             unsubBank();
             unsubUsers();
             unsubPayroll();
         };
-    }, []);
-
-    const handleLogin = async (email: string) => {
-      const fallbackUsers = [
-        { id: 'u0', name: '系統製作者', email: 'b5200345@gmail.com', role: ROLES.CREATOR },
-        { id: 'u1', name: '管理員', email: 'admin@idiving.tw', role: ROLES.ADMIN },
-        { id: 'u2', name: '店長', email: 'manager@idiving.tw', role: ROLES.STORE_MANAGER },
-        { id: 'u3', name: '阿甘', email: 'agan@idiving.tw', role: ROLES.STAFF },
-        { id: 'u4', name: '小幫手', email: 'helper@idiving.tw', role: ROLES.HELPER },
-      ];
-      
-      const allUsers = users.length > 0 ? users : fallbackUsers;
-      const user = allUsers.find(u => u.email.toLowerCase() === email.toLowerCase());
-      if (user) {
-        setCurrentUser({ ...user, roleLabel: user.role.label || '管理員' });
-        setIsAuthenticated(true);
-      } else {
-        setAlertModal({ isOpen: true, message: `登入失敗：帳號 (${email}) 不在系統授權名單中，請聯絡管理員。` });
-      }
-    };
+    }, [isAuthenticated, currentUser?.email, userIsAdmin]);
 
     const handleLogout = async () => {
-      try {
-        if (auth) await auth.signOut();
-      } catch (e) {}
-      setIsAuthenticated(false);
-      setCurrentUser(null);
+      await logout();
       setActiveTab(TABS.DASHBOARD);
     };
 
@@ -487,19 +439,64 @@ const App = () => {
         setActiveTab(TABS.BANK);
     };
     
+    const handleAddUser = async (newUser: any) => {
+        const normalizedEmail = (newUser.email || '').trim().toLowerCase();
+        const sanitizedUser = { ...newUser, email: normalizedEmail };
+        const batch = writeBatch(db);
+        batch.set(doc(db, 'users', sanitizedUser.id), sanitizedUser);
+        if (normalizedEmail) {
+            batch.set(doc(db, 'authorizedUsers', normalizedEmail), {
+                email: normalizedEmail,
+                roleId: sanitizedUser.role?.id || ROLES.STAFF.id,
+                name: sanitizedUser.name || '',
+                userId: sanitizedUser.id,
+            });
+        }
+        await batch.commit();
+    };
+
     const handleUpdateRole = async (userId: string, newRole: any) => {
-        await updateDoc(doc(db, 'users', userId), { role: newRole });
-        if (currentUser.email === users.find(u => u.id === userId)?.email) {
-             setCurrentUser(prev => ({...prev, role: newRole, roleLabel: newRole.label}));
+        const target = users.find(u => u.id === userId);
+        const targetEmail = (target?.email || '').trim().toLowerCase();
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'users', userId), { role: newRole });
+        if (targetEmail) {
+            batch.set(doc(db, 'authorizedUsers', targetEmail), {
+                email: targetEmail,
+                roleId: newRole?.id || ROLES.STAFF.id,
+                name: target?.name || '',
+                userId,
+            });
+        }
+        await batch.commit();
+        if (currentUser?.email?.toLowerCase() === targetEmail) {
+             setCurrentUser((prev: any) => ({...prev, role: newRole, roleLabel: newRole.label}));
         }
     };
 
     const handleDeleteUser = async (userId: string) => {
-        await deleteDoc(doc(db, 'users', userId));
+        const target = users.find(u => u.id === userId);
+        const targetEmail = (target?.email || '').trim().toLowerCase();
+        const batch = writeBatch(db);
+        batch.delete(doc(db, 'users', userId));
+        if (targetEmail) {
+            const hasOtherWithSameEmail = users.some(
+                u => u.id !== userId && (u.email || '').trim().toLowerCase() === targetEmail
+            );
+            if (!hasOtherWithSameEmail) {
+                batch.delete(doc(db, 'authorizedUsers', targetEmail));
+            }
+        }
+        await batch.commit();
     };
 
     const handleUpdatePayroll = async (payrollData: any) => {
-        await setDoc(doc(db, 'payrolls', payrollData.id), payrollData);
+        const targetUser = users.find(u => u.id === payrollData.userId);
+        const userEmail = (targetUser?.email || payrollData.userEmail || '').trim().toLowerCase();
+        await setDoc(doc(db, 'payrolls', payrollData.id), {
+            ...payrollData,
+            userEmail,
+        });
     };
 
     const handleVoidInvoice = async (invoiceNumber: string, reason: string) => {
@@ -566,11 +563,11 @@ const App = () => {
       );
     }
 
-    if (!isDataLoaded) {
+    if (isAuthLoading) {
       return (
         <div className="min-h-screen flex flex-col items-center justify-center bg-slate-50">
           <div className="w-12 h-12 border-4 border-blue-200 border-t-blue-600 rounded-full animate-spin mb-4"></div>
-          <div className="text-slate-500 font-bold tracking-widest">載入資料庫中...</div>
+          <div className="text-slate-500 font-bold tracking-widest">驗證權限與載入資料庫中...</div>
         </div>
       );
     }
@@ -589,7 +586,13 @@ const App = () => {
     if (!isAuthenticated) {
       return (
         <>
-          <Login onLogin={handleLogin} />
+          <Login
+            authError={authError}
+            isRechecking={isRechecking}
+            onClearError={clearAuthError}
+            onRecheck={recheckAuth}
+            onSwitchAccount={switchAccount}
+          />
           {alertModal && <AlertModal isOpen={alertModal.isOpen} message={alertModal.message} onClose={() => setAlertModal(null)} />}
         </>
       );
@@ -672,7 +675,7 @@ const App = () => {
                         transactions={transactions}
                         onUpdateRole={handleUpdateRole} 
                         onDeleteUser={handleDeleteUser}
-                        onAddUser={async (newUser: any) => { await setDoc(doc(db, 'users', newUser.id), newUser); }} 
+                        onAddUser={handleAddUser} 
                         currentUser={currentUser} 
                       />
                     )}

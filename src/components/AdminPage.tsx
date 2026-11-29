@@ -47,12 +47,14 @@ export const AdminPage = ({ users, transactions = [], onUpdateRole, onDeleteUser
 
   const handleAddUser = (e: React.FormEvent) => {
     e.preventDefault();
-    if (newUser.name && newUser.email) {
+    const trimmedName = newUser.name.trim();
+    const normalizedEmail = newUser.email.trim().toLowerCase();
+    if (trimmedName && normalizedEmail) {
       const role = Object.values(ROLES).find(r => r.id === newUser.role) || ROLES.STAFF;
       onAddUser({
         id: `u${Date.now()}`,
-        name: newUser.name,
-        email: newUser.email,
+        name: trimmedName,
+        email: normalizedEmail,
         role: role
       });
       setNewUser({ name: '', email: '', role: ROLES.STAFF.id });
