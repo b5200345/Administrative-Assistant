@@ -1,0 +1,45 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 預設拒絕未放行的操作
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 判斷是否為已通過 Firebase Auth 認證之使用者
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // 判斷是否為管理員帳號（以電子郵件識別）
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.email == 'b5200345@gmail.com' ||
+        request.auth.token.email == 'admin@idiving.tw'
+      );
+    }
+
+    // 1. 使用者集合：所有登入者可讀寫與初始化
+    match /users/{userId} {
+      allow read, write: if isSignedIn();
+    }
+
+    // 2. 帳務與交易紀錄：已認證使用者可存取
+    match /transactions/{txId} {
+      allow read, create, update: if isSignedIn();
+      allow delete: if isAdmin();
+    }
+
+    // 3. 銀行流水紀錄：已認證使用者可存取
+    match /bankRecords/{recordId} {
+      allow read, create, update: if isSignedIn();
+      allow delete: if isAdmin();
+    }
+
+    // 4. 薪資資料：已認證使用者可存取（前端依角色等級隱藏）
+    match /payrolls/{payrollId} {
+      allow read, write: if isSignedIn();
+    }
+  }
+}
